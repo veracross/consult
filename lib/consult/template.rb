@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'fileutils'
+require_relative 'lookups'
 require_relative 'template_functions'
 require_relative '../support/hash_extensions'
 
@@ -23,6 +24,8 @@ module Consult
         return
       end
 
+      prefetch_lookups
+
       # Attempt to render
       renderer = if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('2.7.0')
         ERB.new(contents, trim_mode: '-')
@@ -30,6 +33,7 @@ module Consult
         ERB.new(contents, nil, '-')
       end
       result = renderer.result(binding)
+      Lookups.remember(name, @lookup_calls)
 
       puts "Consult: Rendering #{name}" + (save ? " to #{dest}" : "...") if verbose?
 
@@ -47,6 +51,9 @@ module Consult
       else
         raise e
       end
+    ensure
+      @lookup_calls = nil
+      @lookup_results = nil
     end
 
     def path
@@ -85,6 +92,19 @@ module Consult
 
     private
 
+    # Fetch, concurrently, the lookups this template made the last time it
+    # rendered in this process, and start recording this render's lookups.
+    def prefetch_lookups
+      @lookup_calls = []
+      previous = Lookups.history_for(name)
+      started = Time.now
+      @lookup_results = Lookups.prefetch(previous)
+      return if previous.empty? || !verbose?
+
+      puts format('Consult: Prefetched %<done>d of %<total>d lookups for %<name>s in %<seconds>.2fs',
+                  done: @lookup_results.size, total: previous.uniq.size, name: name, seconds: Time.now - started)
+    end
+
     # Concatenate all the source templates together, in the order provided
     def contents
       @_contents ||= ordered_locations.map do |location|
@@ -94,7 +114,7 @@ module Consult
 
     def consul_contents(location)
       [@config[location]].compact.flatten.map do |key|
-        Diplomat::Kv.get(key, {}, :reject, :return).force_encoding 'utf-8'
+        Lookups.consul.get(key, {}, :reject, :return).force_encoding 'utf-8'
       rescue Diplomat::KeyNotFound
         if @config[:skip_missing_template]
           STDERR.puts "Consult: Skipping missing template: #{name}"

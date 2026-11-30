@@ -6,23 +6,23 @@ module Consult
     # Vault
     ############
     def secret(path)
-      Vault.logical.read(path)
+      lookup(:secret, [path])
     end
 
     def secrets(path)
-      Vault.logical.list(path)
+      lookup(:secrets, [path])
     end
 
     ############
     # Consul
     ############
     def service(key, scope: :all, options: {}, meta: {})
-      Diplomat::Service.get(key, scope, options, meta)
+      lookup(:service, [key, scope, options, meta])
     end
 
     # Execute a prepared query
     def query(name_or_id, options: {})
-      Diplomat::Query.execute(name_or_id, options)
+      lookup(:query, [name_or_id, options])
     end
 
     # Return just the nodes from a prepared query
@@ -31,7 +31,18 @@ module Consult
     end
 
     def key(key, options: {}, not_found: :reject, found: :return)
-      Diplomat::Kv.get(key, options, not_found, found)
+      lookup(:key, [key, options, not_found, found])
+    end
+
+    # Every lookup goes through here. While a template renders, results
+    # prefetched from its previous render are used when available (see
+    # Consult::Lookups), and each call is recorded for the next render.
+    def lookup(kind, args)
+      call = [kind, args]
+      @lookup_calls << call if @lookup_calls
+      return @lookup_results[call] if @lookup_results && @lookup_results.key?(call)
+
+      Lookups.fetch(kind, args)
     end
 
     ############

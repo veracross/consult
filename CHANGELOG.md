@@ -1,6 +1,8 @@
 #### Unreleased
 
 * Raise an error when rendering fails and there's no `dest` file (eg, when the app boots)
+* Reuse Consul connections between lookups (one kept-alive connection per thread) instead of opening one per lookup
+* Prefetch a template's lookups concurrently when it renders again in the same process, based on its previous render; configurable with `lookup_concurrency` or `CONSULT_LOOKUP_CONCURRENCY`
 
 #### 1.0.0
 

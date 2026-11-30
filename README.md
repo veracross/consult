@@ -84,6 +84,12 @@ shared:
     # and be read from the environment, but this is convenient for testing.
     token: 8fcd5aed-3eb9-412d-8923-1397af7aede2
 
+  # Optional; how many Consul/Vault lookups to run at once when re-rendering
+  # a template (see "Lookup performance" below). Prefers the
+  # `CONSULT_LOOKUP_CONCURRENCY` environment variable. Defaults to 8; 1 turns
+  # prefetching off.
+  lookup_concurrency: 8
+
   # Enumerate the templates.
   templates:
     database:
@@ -324,6 +330,15 @@ Rollbar.configure do |config|
   config.access_token = Rails.application.secrets.rollbar_token
 end
 ```
+
+### Lookup performance
+
+Templates look things up one at a time while they render, so a template that loops over many keys or secrets waits on one round trip after another. Consult cuts that down in two ways:
+
+- **Kept-alive Consul connections.** Consul lookups reuse one connection per thread instead of opening a new one for every lookup. This uses Faraday's `net_http_persistent` adapter when it's available: Faraday 1.x includes it, and the `vault` gem already depends on `net-http-persistent`. With Faraday 2, add the `faraday-net_http_persistent` gem. Vault lookups already reuse connections.
+- **Prefetching on re-render.** Each template remembers the lookups its last successful render made in the current process. The next render of that template fetches all of them concurrently first (up to `lookup_concurrency` at a time), then renders from those results. A lookup the template didn't make last time, or whose prefetch failed, is fetched during the render as before. The first render in a process isn't prefetched.
+
+This matters most for apps that re-render a template while they run, such as a database template rendered again whenever the list of databases changes, and for Consul and Vault servers in a distant region.
 
 ## Development
 
