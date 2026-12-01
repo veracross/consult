@@ -10,6 +10,7 @@ require 'ostruct'
 
 require_relative './consult/version'
 require_relative './consult/utilities'
+require_relative './consult/lookups'
 require_relative './consult/template'
 require_relative './support/hash_extensions'
 
@@ -72,6 +73,7 @@ module Consult
           c.send "#{opt}=".to_sym, val
         end
       end
+      Lookups.reset!(ConsulClient.settings)
     end
 
     def configure_vault

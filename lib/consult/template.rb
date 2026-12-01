@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'fileutils'
+require_relative 'lookups'
 require_relative 'template_functions'
 require_relative '../support/hash_extensions'
 
@@ -29,7 +30,8 @@ module Consult
       else
         ERB.new(contents, nil, '-')
       end
-      result = renderer.result(binding)
+      # (No new local variables here: the template can see and assign them through `binding`)
+      result = Lookups.rendering(self, prefetch_lookups) { renderer.result(binding) }
 
       puts "Consult: Rendering #{name}" + (save ? " to #{dest}" : "...") if verbose?
 
@@ -85,6 +87,22 @@ module Consult
 
     private
 
+    # Fetch, concurrently, the lookups this template made the last time it
+    # rendered in this process. Returns the Lookups::Render for this render,
+    # which serves those results and records this render's lookups.
+    def prefetch_lookups
+      previous = Lookups.history_for(name)
+      started = Time.now
+      prefetched = Lookups.prefetch(previous)
+
+      if verbose? && !previous.empty?
+        puts format('Consult: Prefetched %<done>d of %<total>d lookups for %<name>s in %<seconds>.2fs',
+                    done: prefetched.size, total: previous.uniq.size, name: name, seconds: Time.now - started)
+      end
+
+      Lookups::Render.new(prefetched)
+    end
+
     # Concatenate all the source templates together, in the order provided
     def contents
       @_contents ||= ordered_locations.map do |location|
@@ -94,7 +112,7 @@ module Consult
 
     def consul_contents(location)
       [@config[location]].compact.flatten.map do |key|
-        Diplomat::Kv.get(key, {}, :reject, :return).force_encoding 'utf-8'
+        Lookups.consul.get(key, {}, :reject, :return).force_encoding 'utf-8'
       rescue Diplomat::KeyNotFound
         if @config[:skip_missing_template]
           STDERR.puts "Consult: Skipping missing template: #{name}"
