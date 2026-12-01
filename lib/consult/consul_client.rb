@@ -15,6 +15,11 @@ module Consult
   # the client instance. Consult::Lookups.consul hands out one per thread.
   class ConsulClient
     class << self
+      # The Diplomat settings that a client's connection is built from
+      def settings(configuration = ::Diplomat.configuration)
+        [configuration.url, configuration.options, configuration.middleware]
+      end
+
       def persistent_adapter?
         return @persistent_adapter if defined?(@persistent_adapter)
 

@@ -16,8 +16,10 @@ module Consult
     ############
     # Consul
     ############
+    # Always made live, not prefetched: Diplomat writes the response's
+    # headers into `meta`, which a prefetched result wouldn't do.
     def service(key, scope: :all, options: {}, meta: {})
-      lookup(:service, [key, scope, options, meta])
+      Diplomat::Service.get(key, scope, options, meta)
     end
 
     # Execute a prepared query
@@ -34,15 +36,13 @@ module Consult
       lookup(:key, [key, options, not_found, found])
     end
 
-    # Every lookup goes through here. While a template renders, results
-    # prefetched from its previous render are used when available (see
-    # Consult::Lookups), and each call is recorded for the next render.
+    # Key, secret, secrets and query lookups go through here. While a template
+    # renders, results prefetched from its previous render are used when
+    # available, and the calls are recorded for the next render (see
+    # Consult::Lookups::Render).
     def lookup(kind, args)
-      call = [kind, args]
-      @lookup_calls << call if @lookup_calls
-      return @lookup_results[call] if @lookup_results && @lookup_results.key?(call)
-
-      Lookups.fetch(kind, args)
+      render = Lookups.render_for(self)
+      render ? render.lookup(kind, args) : Lookups.fetch(kind, args)
     end
 
     ############

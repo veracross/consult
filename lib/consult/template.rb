@@ -24,16 +24,14 @@ module Consult
         return
       end
 
-      prefetch_lookups
-
       # Attempt to render
       renderer = if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('2.7.0')
         ERB.new(contents, trim_mode: '-')
       else
         ERB.new(contents, nil, '-')
       end
-      result = renderer.result(binding)
-      Lookups.remember(name, @lookup_calls)
+      # (No new local variables here: the template can see and assign them through `binding`)
+      result = Lookups.rendering(self, prefetch_lookups) { renderer.result(binding) }
 
       puts "Consult: Rendering #{name}" + (save ? " to #{dest}" : "...") if verbose?
 
@@ -51,9 +49,6 @@ module Consult
       else
         raise e
       end
-    ensure
-      @lookup_calls = nil
-      @lookup_results = nil
     end
 
     def path
@@ -93,16 +88,19 @@ module Consult
     private
 
     # Fetch, concurrently, the lookups this template made the last time it
-    # rendered in this process, and start recording this render's lookups.
+    # rendered in this process. Returns the Lookups::Render for this render,
+    # which serves those results and records this render's lookups.
     def prefetch_lookups
-      @lookup_calls = []
       previous = Lookups.history_for(name)
       started = Time.now
-      @lookup_results = Lookups.prefetch(previous)
-      return if previous.empty? || !verbose?
+      prefetched = Lookups.prefetch(previous)
 
-      puts format('Consult: Prefetched %<done>d of %<total>d lookups for %<name>s in %<seconds>.2fs',
-                  done: @lookup_results.size, total: previous.uniq.size, name: name, seconds: Time.now - started)
+      if verbose? && !previous.empty?
+        puts format('Consult: Prefetched %<done>d of %<total>d lookups for %<name>s in %<seconds>.2fs',
+                    done: prefetched.size, total: previous.uniq.size, name: name, seconds: Time.now - started)
+      end
+
+      Lookups::Render.new(prefetched)
     end
 
     # Concatenate all the source templates together, in the order provided

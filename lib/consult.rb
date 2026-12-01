@@ -73,7 +73,7 @@ module Consult
           c.send "#{opt}=".to_sym, val
         end
       end
-      Lookups.reset!([Diplomat.configuration.url, Diplomat.configuration.options])
+      Lookups.reset!(ConsulClient.settings)
     end
 
     def configure_vault

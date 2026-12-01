@@ -57,6 +57,16 @@ RSpec.describe Consult::Lookups do
     end
   end
 
+  describe '.repeatable?' do
+    it 'is false only for Vault reads that come with a lease' do
+      expect(described_class.repeatable?(:secret, Vault::Secret.new(lease_id: 'database/creds/app/x1'))).to be(false)
+      expect(described_class.repeatable?(:secret, Vault::Secret.new(lease_id: ''))).to be(true)
+      expect(described_class.repeatable?(:secret, nil)).to be(true)
+      expect(described_class.repeatable?(:secrets, Vault::Secret.new(lease_id: ''))).to be(true)
+      expect(described_class.repeatable?(:key, 'value')).to be(true)
+    end
+  end
+
   describe '.concurrency' do
     it 'defaults to 8' do
       expect(described_class.concurrency).to eq(8)
@@ -87,6 +97,29 @@ RSpec.describe Consult::Lookups do
       Consult.load config_dir: 'spec/support'
 
       expect(described_class.consul).to be(client)
+    end
+
+    it 'rebuilds the client when connection options were changed in place' do
+      Diplomat.configuration.options[:ssl] = {verify: true}
+      Consult.configure_consul
+      client = described_class.consul
+
+      Diplomat.configuration.options[:ssl][:verify] = false
+      Consult.configure_consul
+      expect(described_class.consul).not_to be(client)
+    ensure
+      Diplomat.configuration.options.delete(:ssl)
+    end
+
+    it 'rebuilds the client when the middleware changes' do
+      middleware = Diplomat.configuration.middleware
+      client = described_class.consul
+
+      Diplomat.configuration.middleware = middleware + [Class.new(Faraday::Middleware)]
+      Consult.configure_consul
+      expect(described_class.consul).not_to be(client)
+    ensure
+      Diplomat.configuration.middleware = middleware
     end
 
     it 'gives each thread its own client' do
@@ -149,6 +182,88 @@ RSpec.describe Consult::Lookups do
       result = Consult::Template.new(:servers, config).render(save: false)
 
       expect(result).to include('b: key(servers/b/dns) secret(secret/b)')
+    end
+
+    it 'renders one template on several threads at once' do
+      template = Consult::Template.new(:servers, config)
+      allow(described_class).to receive(:fetch) do |kind, args|
+        sleep(Thread.current[:slow] ? 0.1 : 0.01)
+        "#{kind}(#{args.first})"
+      end
+
+      slow = Thread.new do
+        Thread.current[:slow] = true
+        template.render(save: false)
+      end
+      sleep 0.05 # the fast render starts and finishes while the slow one is part way through
+      fast = template.render(save: false)
+
+      expect(fast).to include('a: key(servers/a/dns) secret(secret/a)')
+      expect(slow.value).to eq(fast)
+      expect(described_class.history_for(:servers).size).to eq(6)
+    end
+
+    it 'uses each prefetched result once, so repeated lookups get their own values' do
+      File.write(config[:path], <<~'ERB')
+        <% first = key('servers/a/dns'); first << ' (changed)' -%>
+        <%= first %>, <%= key('servers/a/dns') %>, <%= key('servers/b/dns') %>
+      ERB
+      fetched_on = []
+      allow(described_class).to receive(:fetch) do |kind, args|
+        fetched_on << [Thread.current, args.first]
+        String.new("#{kind}(#{args.first})")
+      end
+
+      Consult::Template.new(:servers, config).render(save: false)
+      fetched_on.clear
+      result = Consult::Template.new(:servers, config).render(save: false)
+
+      expect(result).to eq("key(servers/a/dns) (changed), key(servers/a/dns), key(servers/b/dns)\n")
+      expect(fetched_on).to include([Thread.current, 'servers/a/dns']) # the second lookup of servers/a/dns
+      expect(fetched_on.size).to eq(3)
+    end
+
+    it 'does not prefetch Vault reads that come with a lease' do
+      File.write(config[:path], <<~'ERB')
+        <% app = secret('secret/app'); creds = secret('database/creds/app') -%>
+        <%= app.data[:password] %> <%= creds.data[:password] %> <%= key('servers/a/dns') %>
+      ERB
+      reads = Hash.new(0)
+      allow(described_class).to receive(:fetch) do |kind, args|
+        next "key(#{args.first})" unless kind == :secret
+
+        path = args.first
+        reads[path] += 1
+        lease_id = path.start_with?('database/creds/') ? "#{path}/lease#{reads[path]}" : ''
+        Vault::Secret.new(lease_id: lease_id, data: {password: "#{path} #{reads[path]}"})
+      end
+
+      Consult::Template.new(:servers, config).render(save: false)
+      expect(described_class.history_for(:servers).map { |_kind, args| args.first })
+        .to contain_exactly('secret/app', 'servers/a/dns')
+
+      result = Consult::Template.new(:servers, config).render(save: false)
+      expect(result).to eq("secret/app 2 database/creds/app 2 key(servers/a/dns)\n")
+      expect(reads).to eq('secret/app' => 2, 'database/creds/app' => 2) # one read each per render
+    end
+
+    it 'makes service lookups live every time, filling in meta' do
+      File.write(config[:path], <<~'ERB')
+        <% meta = {}; nodes = service('web', meta: meta) -%>
+        <%= nodes.size %> <%= meta[:index] %> <%= key('servers/a/dns') %> <%= key('servers/b/dns') %>
+      ERB
+      allow(described_class).to receive(:fetch) { |kind, args| "#{kind}(#{args.first})" }
+      allow(Diplomat::Service).to receive(:get) do |_key, _scope, _options, meta|
+        meta[:index] = '42'
+        [:node]
+      end
+
+      2.times do
+        expect(Consult::Template.new(:servers, config).render(save: false))
+          .to eq("1 42 key(servers/a/dns) key(servers/b/dns)\n")
+      end
+      expect(Diplomat::Service).to have_received(:get).twice
+      expect(described_class.history_for(:servers).map(&:first)).to eq(%i[key key])
     end
   end
 end
